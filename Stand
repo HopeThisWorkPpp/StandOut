@@ -357,7 +357,7 @@ function Net.attack(target)
 	local ok,err=pcall(function()
 		local char=game:GetService("Players").LocalPlayer.Character
 		local hrp=char and char:FindFirstChild("HumanoidRootPart")
-		r:FireServer("BloodDrainAim", target, hrp and hrp.CFrame or CFrame.new())
+		r:FireServer(skillName, target, hrp and hrp.CFrame or CFrame.new())
 	end)
 	if not ok then warn("[SO] Net.attack: "..tostring(err)) end
 	return ok
@@ -366,9 +366,36 @@ end
 -- Stand passive / summon — "Stand Passive" with trait table
 function Net.summon()
 	local r=R("Combat"); if not r then return false end
-	local ok,err=pcall(function() r:FireServer("Stand Passive","QuestionnaireTrait",{}) end)
+	-- Dump shows no summon remote; the game summons via keybind (E).
+	local ok,err=pcall(function()
+		local vim=game:GetService("VirtualInputManager")
+		vim:SendKeyEvent(true,Enum.KeyCode.E,false,game)
+		task.wait(0.05)
+		vim:SendKeyEvent(false,Enum.KeyCode.E,false,game)
+	end)
 	if not ok then warn("[SO] Net.summon: "..tostring(err)) end
 	return ok
+end
+
+-- Stand Passive (dump-confirmed): Enlist/Discharge/Select take an id, Strike takes "x,y,z"
+function Net.standPassive(action,id)
+	local r=R("Combat"); if not r then return false end
+	local ok,err=pcall(function() r:FireServer("Stand Passive",action,id) end)
+	if not ok then warn("[SO] Net.standPassive: "..tostring(err)) end
+	return ok
+end
+function Net.standStrike(pos)
+	local r=R("Combat"); if not r then return false end
+	local ok,err=pcall(function()
+		r:FireServer("Stand Passive","Strike",("%.1f,%.1f,%.1f"):format(pos.X,pos.Y,pos.Z))
+	end)
+	if not ok then warn("[SO] Net.standStrike: "..tostring(err)) end
+	return ok
+end
+-- Dump-confirmed quest dialogue
+function Net.storyDialogue(id)
+	local r=R("Quest"); if not r then return false end
+	return (pcall(function() r:FireServer("StoryDialogue",id) end))
 end
 
 -- ── STAND ROLL ───────────────────────────────────────────────────
@@ -3945,6 +3972,107 @@ UILib.toggle(st2,{"Menu","collapseSidebar"},{title="Collapse Sidebar"})
 UILib.slider(st2,{"Menu","uiScale"},{title="UI Scale %",min=50,max=150,default=100})
 UILib.button(st2,{title="Reset Layout",onPress=function() Util.notify("Layout","Reset",2) end})
 
+
+-- ---- TAB: EXTRAS (added) ----
+Config.Values.Extras=Config.Values.Extras or {
+	strikeAura=false, strikeRange=60, strikeDelay=0.3, strikePlayers=false,
+	fullbright=false, instantPrompts=false, autoPrompts=false, fov=70,
+}
+local exTab=UILib.tab("Extras","✨")
+local ex1,ex2=UILib.sections(exTab)
+
+UILib.label(ex1,"▸ Stand Strike Aura (experimental)")
+UILib.label(ex1,"Sends Combat 'Stand Passive','Strike' with the target position (format seen in game code). Needs your stand out/enlisted.")
+UILib.toggle(ex1,{"Extras","strikeAura"},{title="Strike Aura",onChange=function(on)
+	if not on then Util.stopLoop("ExStrike") return end
+	Util.startLoop("ExStrike",math.max(0.1,Config.Values.Extras.strikeDelay or 0.3),function()
+		local hrp=Util.hrp(); if not hrp then return end
+		local best,bd=nil,Config.Values.Extras.strikeRange or 60
+		local function consider(m)
+			if m==LocalPlayer.Character then return end
+			local r=Util.root(m); if not r or not Util.alive(m) then return end
+			local d=(r.Position-hrp.Position).Magnitude
+			if d<bd then best,bd=r,d end
+		end
+		for _,m in ipairs(Workspace:GetDescendants()) do
+			if m:IsA("Humanoid") and m.Parent and m.Parent:IsA("Model") then
+				local plr=Players:GetPlayerFromCharacter(m.Parent)
+				if (not plr) or Config.Values.Extras.strikePlayers then consider(m.Parent) end
+			end
+		end
+		if best then Net.standStrike(best.Position) end
+	end)
+end})
+UILib.toggle(ex1,{"Extras","strikePlayers"},{title="Include Players"})
+UILib.slider(ex1,{"Extras","strikeRange"},{title="Strike Range",min=10,max=200,default=60})
+UILib.slider(ex1,{"Extras","strikeDelay"},{title="Strike Delay x0.1s",min=1,max=20,default=3,onChange=function(v)
+	Config.Values.Extras.strikeDelay=v/10
+end})
+UILib.button(ex1,{title="Summon Stand (E)",onPress=function() Net.summon() end})
+
+UILib.label(ex2,"▸ Visuals / QoL")
+local _lightBackup
+UILib.toggle(ex2,{"Extras","fullbright"},{title="Fullbright",onChange=function(on)
+	local L=game:GetService("Lighting")
+	if on then
+		_lightBackup=_lightBackup or {Brightness=L.Brightness,ClockTime=L.ClockTime,FogEnd=L.FogEnd,GlobalShadows=L.GlobalShadows,Ambient=L.Ambient}
+		Util.startLoop("ExFullbright",1,function()
+			L.Brightness=2; L.ClockTime=14; L.FogEnd=1e6; L.GlobalShadows=false; L.Ambient=Color3.fromRGB(178,178,178)
+		end)
+	else
+		Util.stopLoop("ExFullbright")
+		if _lightBackup then for k,v in pairs(_lightBackup) do pcall(function() L[k]=v end) end end
+	end
+end})
+UILib.slider(ex2,{"Extras","fov"},{title="Field of View",min=40,max=120,default=70,onChange=function(v)
+	pcall(function() Workspace.CurrentCamera.FieldOfView=v end)
+end})
+UILib.toggle(ex2,{"Extras","instantPrompts"},{title="Instant Prompts",desc="Sets HoldDuration to 0 on nearby prompts.",onChange=function(on)
+	if not on then Util.stopLoop("ExInstant") return end
+	Util.startLoop("ExInstant",1,function()
+		local hrp=Util.hrp(); if not hrp then return end
+		for _,p in ipairs(Workspace:GetDescendants()) do
+			if p:IsA("ProximityPrompt") and p.HoldDuration>0 then
+				local part=p.Parent
+				if part and part:IsA("BasePart") and (part.Position-hrp.Position).Magnitude<60 then p.HoldDuration=0 end
+			end
+		end
+	end)
+end})
+UILib.toggle(ex2,{"Extras","autoPrompts"},{title="Auto Interact (nearby, 12 studs)",onChange=function(on)
+	if not on then Util.stopLoop("ExAutoPrompt") return end
+	Util.startLoop("ExAutoPrompt",0.5,function()
+		local hrp=Util.hrp(); if not hrp then return end
+		for _,p in ipairs(Workspace:GetDescendants()) do
+			if p:IsA("ProximityPrompt") and p.Enabled then
+				local part=p.Parent
+				if part and part:IsA("BasePart") and (part.Position-hrp.Position).Magnitude<12 then
+					pcall(function() fireproximityprompt(p) end)
+				end
+			end
+		end
+	end)
+end})
+UILib.button(ex2,{title="Rejoin",onPress=function()
+	game:GetService("TeleportService"):Teleport(game.PlaceId,LocalPlayer)
+end})
+UILib.button(ex2,{title="Server Hop",onPress=function()
+	pcall(function()
+		local url=("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100"):format(game.PlaceId)
+		local data=HttpService:JSONDecode(game:HttpGet(url))
+		for _,sv in ipairs(data.data or {}) do
+			if sv.id~=game.JobId and sv.playing<sv.maxPlayers then
+				game:GetService("TeleportService"):TeleportToPlaceInstance(game.PlaceId,sv.id,LocalPlayer); return
+			end
+		end
+		Util.notify("Server Hop","No open server found",3)
+	end)
+end})
+UILib.button(ex2,{title="Copy JobId",onPress=function()
+	if typeof(setclipboard)=="function" then setclipboard(game.JobId) end
+	Util.notify("JobId","Copied",2)
+end})
+
 -- ============================================================
 -- 12.  POST-LOAD WIRING
 -- ============================================================
@@ -4012,6 +4140,7 @@ function SO.unload()
 	Features.setKillAura(false)
 	Features.setInstaKill(false)
 	Features.setSpinbot(false)
+	for _,n in ipairs({"ExStrike","ExFullbright","ExInstant","ExAutoPrompt"}) do Util.stopLoop(n) end
 	autosaveRunning=false
 	storyRunning=false
 	mobFarmRunning=false
@@ -4021,4 +4150,4 @@ end
 getgenv().StandOut=SO
 
 Util.notify("STAND OUT","Loaded — "..tostring(PLACE_ID),4)
-print("[SO] StandOut fully loaded. 11 tabs. Place "..tostring(PLACE_ID))
+print("[SO] StandOut fully loaded. 12 tabs (Extras added). Place "..tostring(PLACE_ID))
